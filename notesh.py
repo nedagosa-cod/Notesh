@@ -5,6 +5,7 @@ import ctypes
 import keyboard
 import json
 import os
+import time
 from pystray import Icon, Menu, MenuItem
 from PIL import Image, ImageDraw
 
@@ -18,6 +19,8 @@ class NoteshApp:
         
         # Eliminar bordes y ocultar de la barra de tareas
         self.root.overrideredirect(True)
+        # Forzar que Windows no muestre icono en la barra de tareas
+        self.root.attributes("-toolwindow", True)
         # Siempre por encima
         self.root.attributes("-topmost", True)
         
@@ -173,9 +176,34 @@ class NoteshApp:
         )
         self.btn_theme.pack(side="left", padx=5)
         
-        self.toolbar_buttons = [self.btn_check, self.btn_bold, self.size_menu_btn, self.btn_cursor, self.btn_theme]
+        # Botón de Atajos (Ctrl / MB)
+        self.ctrl_shortcuts_enabled = True
+        self.btn_shortcuts = tk.Button(
+            self.toolbar, text="🧲", bg=self.active_bg, fg=self.fg_color, font=("Segoe UI", 12),
+            bd=0, activebackground=self.active_bg, activeforeground=self.fg_color, cursor="hand2", command=self.toggle_shortcuts
+        )
+        self.btn_shortcuts.pack(side="left", padx=5)
+        
+        self.toolbar_buttons = [self.btn_check, self.btn_bold, self.size_menu_btn, self.btn_cursor, self.btn_theme, self.btn_shortcuts]
             
-        # --- Área de texto principal ---
+        # --- Área de texto principal y Pestañas ---
+        # Pestañas de Colores
+        self.tabs_frame = tk.Frame(self.inner_frame, bg=self.bg_color)
+        self.tabs_frame.pack(fill="x", padx=10, pady=(0, 0))
+        
+        self.tab_colors = ["#ff5555", "#55ff55", "#5555ff", "#ffff55", "#ff55ff", "#55ffff"]
+        self.current_tab = self.tab_colors[0]
+        self.tab_buttons = {}
+        
+        for color in self.tab_colors:
+            btn = tk.Frame(self.tabs_frame, bg=color, width=30, height=8, cursor="hand2")
+            btn.pack(side="left", padx=2, pady=4)
+            btn.pack_propagate(False)
+            btn.bind("<Button-1>", lambda e, c=color: self.switch_tab(c))
+            self.tab_buttons[color] = btn
+            
+        self.tab_buttons[self.current_tab].config(highlightbackground=self.fg_color, highlightthickness=1)
+
         # Configuramos las fuentes globales (así actualizar el tamaño actualiza todo de golpe)
         base_family = "Comic Sans MS"
         self.text_font = font.Font(family=base_family, size=self.size_var.get(), weight="normal")
@@ -183,19 +211,24 @@ class NoteshApp:
         self.strike_font = font.Font(family=base_family, size=self.size_var.get(), overstrike=1)
         self.strike_small_font = font.Font(family=base_family, size=self.size_var.get() - 2, overstrike=1)
         
-        self.text_area = tk.Text(
-            self.inner_frame, bg=self.bg_color, fg=self.fg_color, insertbackground="white", 
-            bd=0, highlightthickness=0, padx=15, pady=10, font=self.text_font, wrap="word"
-        )
+        self.text_areas = {}
+        for color in self.tab_colors:
+            ta = tk.Text(
+                self.inner_frame, bg=self.bg_color, fg=self.fg_color, insertbackground="white", 
+                bd=0, highlightthickness=0, padx=15, pady=10, font=self.text_font, wrap="word"
+            )
+            
+            # Configurar tags
+            ta.tag_configure("bold", font=self.bold_font)
+            ta.tag_configure("strike", font=self.strike_font)
+            ta.tag_configure("strike_small", font=self.strike_small_font)
+            ta.tag_configure("fade", foreground=self.fade_color)
+            
+            ta.bind("<KeyRelease>", self.on_key_release)
+            self.text_areas[color] = ta
+            
+        self.text_area = self.text_areas[self.current_tab]
         self.text_area.pack(expand=True, fill="both")
-        
-        # Configurar tags
-        self.text_area.tag_configure("bold", font=self.bold_font)
-        self.text_area.tag_configure("strike", font=self.strike_font)
-        self.text_area.tag_configure("strike_small", font=self.strike_small_font)
-        self.text_area.tag_configure("fade", foreground=self.fade_color)
-        
-        self.text_area.bind("<KeyRelease>", self.on_key_release)
         
         # Configurar la invisibilidad para capturas de pantalla
         self.make_invisible_to_capture()
@@ -208,9 +241,180 @@ class NoteshApp:
         # Iniciar autoguardado (cada 10 segundos)
         self.auto_save()
         
+        # Variables para el scroll suave
+        self._scroll_steps = 0
+        self._is_scrolling = False
+        
+        # Iniciar monitor de atajos de ratón y control
+        self._prev_mb_state = False
+        self._prev_ctrl_state = False
+        self._ctrl_press_time = 0
+        self._ctrl_double_tapped = False
+        self._was_ctrl_pressed = False
+        self._pre_ctrl_geometry = ""
+        self._ctrl_opacity = 0.5
+        self.root.bind_all("<MouseWheel>", self.on_mousewheel)
+        self._input_monitor_loop()
+        
         # Registrar el atajo de teclado global (Ctrl + Espacio)
         keyboard.add_hotkey('ctrl+space', self.on_hotkey)
         
+    def switch_tab(self, color):
+        """Cambia a la pestaña del color seleccionado."""
+        if color == self.current_tab:
+            return
+            
+        # Actualizar indicador visual
+        self.tab_buttons[self.current_tab].config(highlightthickness=0)
+        self.tab_buttons[color].config(highlightbackground=self.fg_color, highlightthickness=1)
+        
+        # Cambiar el área de texto visible
+        self.text_areas[self.current_tab].pack_forget()
+        self.current_tab = color
+        self.text_area = self.text_areas[self.current_tab]
+        self.text_area.pack(expand=True, fill="both")
+        
+        # Asegurarse de que el cursor se muestre u oculte según la configuración global
+        target_cursor = "arrow" if getattr(self, "hidden_cursor", False) else "xterm"
+        self.text_area.config(cursor=target_cursor)
+        
+    def toggle_shortcuts(self):
+        """Activa o desactiva la funcionalidad de atajos con Ctrl y botones del ratón."""
+        self.ctrl_shortcuts_enabled = not self.ctrl_shortcuts_enabled
+        if self.ctrl_shortcuts_enabled:
+            self.btn_shortcuts.config(bg=self.active_bg)
+        else:
+            self.btn_shortcuts.config(bg=self.toolbar_bg)
+            # Si se desactivó mientras se usaba Ctrl, resetear
+            if self._was_ctrl_pressed:
+                self.root.geometry(self._pre_ctrl_geometry)
+                self.set_opacity(1.0)
+                self._was_ctrl_pressed = False
+
+    def _input_monitor_loop(self):
+        """Monitor de atajos de ratón y teclado (Ctrl para mover, MB4/MB5 para checks)."""
+        VK_CONTROL = 0x11
+        VK_XBUTTON1 = 0x05
+        VK_XBUTTON2 = 0x06
+        
+        try:
+            if not self.ctrl_shortcuts_enabled:
+                self.root.after(15, self._input_monitor_loop)
+                return
+                
+            ctrl_state = ctypes.windll.user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
+            mb4_state = ctypes.windll.user32.GetAsyncKeyState(VK_XBUTTON1) & 0x8000
+            mb5_state = ctypes.windll.user32.GetAsyncKeyState(VK_XBUTTON2) & 0x8000
+            
+            current_time = time.time()
+            
+            # --- Lógica de Control (arrastrar con doble toque) ---
+            # Detectar cuando se acaba de presionar Ctrl
+            if ctrl_state and not self._prev_ctrl_state:
+                if current_time - self._ctrl_press_time < 0.4:
+                    # Es un doble toque (menos de 400ms desde el último presionado)
+                    self._ctrl_double_tapped = True
+                else:
+                    self._ctrl_double_tapped = False
+                self._ctrl_press_time = current_time
+
+            if ctrl_state and getattr(self, "_ctrl_double_tapped", False):
+                # Estamos manteniendo presionado después de un doble toque
+                if not self._was_ctrl_pressed:
+                    # Guardamos la posición original y aplicamos opacidad de 50%
+                    self._pre_ctrl_geometry = self.root.geometry()
+                    self._ctrl_opacity = 0.5
+                    self.set_opacity(self._ctrl_opacity)
+                    self._was_ctrl_pressed = True
+                    
+                    self._adjust_height_to_next_check()
+                    
+                width = self.root.winfo_width()
+                height = self.root.winfo_height()
+                x = self.root.winfo_pointerx() - (width // 2)
+                y = self.root.winfo_pointery() - 15
+                self.root.geometry(f"{width}x{height}+{x}+{y}")
+            else:
+                # Si no está presionado, o es solo un toque normal, revertir si estábamos arrastrando
+                if self._was_ctrl_pressed:
+                    # Si soltamos el Control, regresamos a la posición inicial y al 100% de opacidad
+                    self.root.geometry(self._pre_ctrl_geometry)
+                    self.set_opacity(1.0)
+                    self._was_ctrl_pressed = False
+                    self._ctrl_double_tapped = False
+                    
+            self._prev_ctrl_state = ctrl_state
+            
+            # --- Lógica de botones laterales (MB4 / MB5) ---
+            is_mb_pressed = mb4_state or mb5_state
+            
+            if is_mb_pressed and not self._prev_mb_state:
+                # Comprobar si el ratón está encima de notesh
+                x, y = self.root.winfo_pointerx(), self.root.winfo_pointery()
+                widget_under_mouse = self.root.winfo_containing(x, y)
+                if widget_under_mouse:
+                    self.check_next_unchecked()
+                    
+            self._prev_mb_state = is_mb_pressed
+            
+        except Exception:
+            pass
+            
+        # Re-encolar
+        self.root.after(15, self._input_monitor_loop)
+
+    def on_mousewheel(self, event):
+        """Si está presionado Control y los atajos activos, ajusta la opacidad en lugar de hacer scroll."""
+        if getattr(self, "ctrl_shortcuts_enabled", True) and getattr(self, "_was_ctrl_pressed", False):
+            # El evento de rueda del ratón envía un delta, normalmente 120 o -120
+            delta = event.delta / 120.0
+            # Aumenta/disminuye opacidad (con límites de 10% a 100%)
+            self._ctrl_opacity = max(0.1, min(1.0, self._ctrl_opacity + (delta * 0.1)))
+            self.set_opacity(self._ctrl_opacity)
+            return "break" # Evitar que el Text widget haga scroll
+
+    def check_next_unchecked(self):
+        """Busca el primer checkbox desmarcado y lo marca (simula un clic)."""
+        for key, value, index in self.text_area.dump("1.0", "end", window=True):
+            try:
+                widget = self.text_area.nametowidget(value)
+                if isinstance(widget, tk.Label) and getattr(widget, "is_checked", None) is False:
+                    # Encontrado el primer checkbox libre, disparamos su evento
+                    widget.event_generate("<Button-1>")
+                    break
+            except Exception:
+                pass
+
+    def _adjust_height_to_next_check(self):
+        """Ajusta la altura a un tamaño compacto y hace scroll hacia la siguiente tarea libre."""
+        try:
+            # 1. Fijar una altura "widget" normal para no ocupar mucha pantalla
+            current_w = self.root.winfo_width()
+            current_h = self.root.winfo_height()
+            
+            # Si la nota es muy alta (ej. > 250px), la reducimos a un tamaño compacto (250px)
+            new_h = 250 if current_h > 250 else current_h
+            
+            # 2. Buscar el siguiente checkbox libre
+            first_free_idx = None
+            for key, value, index in self.text_area.dump("1.0", "end", window=True):
+                try:
+                    widget = self.text_area.nametowidget(value)
+                    if isinstance(widget, tk.Label) and getattr(widget, "is_checked", None) is False:
+                        first_free_idx = index
+                        break
+                except Exception:
+                    pass
+            
+            # 3. Hacer scroll para que quede visible
+            if first_free_idx:
+                self.text_area.see(first_free_idx)
+                
+            # Aplicamos solo el nuevo tamaño
+            self.root.geometry(f"{current_w}x{new_h}")
+        except Exception:
+            pass
+
     def on_hotkey(self):
         """Manejador seguro para el atajo de teclado global."""
         # Se ejecuta en un hilo separado por la librería 'keyboard', 
@@ -222,6 +426,10 @@ class NoteshApp:
         self.is_visible = not self.is_visible
         if self.is_visible:
             self.root.deiconify()
+            # Asegurarnos de que no aparezca en la barra de tareas tras mostrarse
+            self.root.overrideredirect(True)
+            self.root.attributes("-toolwindow", True)
+            
             # La ventana puede no tomar foco inmediatamente, así que forzamos
             self.root.lift()
             self.root.focus_force()
@@ -247,6 +455,7 @@ class NoteshApp:
         
         # Actualizar contenedores
         self.root.configure(bg=self.bg_color)
+        self.tabs_frame.configure(bg=self.bg_color)
         self.border_frame.configure(bg=self.border_color)
         self.inner_frame.configure(bg=self.bg_color)
         self.title_bar.configure(bg=self.bg_color)
@@ -265,26 +474,29 @@ class NoteshApp:
         self.size_menu.configure(bg=self.toolbar_bg, fg=self.fg_color, activebackground=self.active_bg)
         
         # Restaurar estado visual de botones activos
-        if self.hidden_cursor:
+        if getattr(self, "hidden_cursor", False):
             self.btn_cursor.config(bg=self.active_bg)
         if getattr(self, "typing_bold", False):
             self.btn_bold.config(bg=self.active_bg)
+        if getattr(self, "ctrl_shortcuts_enabled", True):
+            self.btn_shortcuts.config(bg=self.active_bg)
             
-        # Actualizar área de texto
-        self.text_area.configure(bg=self.bg_color, fg=self.fg_color, insertbackground=self.fg_color)
-        self.text_area.tag_configure("fade", foreground=self.fade_color)
+        # Actualizar áreas de texto
+        for ta in self.text_areas.values():
+            ta.configure(bg=self.bg_color, fg=self.fg_color, insertbackground=self.fg_color)
+            ta.tag_configure("fade", foreground=self.fade_color)
         
-        # Actualizar checkboxes existentes (labels) en el texto
-        for key, value, index in self.text_area.dump("1.0", "end", window=True):
-            try:
-                widget = self.text_area.nametowidget(value)
-                if isinstance(widget, tk.Label):
-                    if widget.cget("text") == "☑":
-                        widget.configure(bg=self.bg_color, fg=self.fade_color)
-                    else:
-                        widget.configure(bg=self.bg_color, fg=self.fg_color)
-            except Exception:
-                pass
+            # Actualizar checkboxes existentes (labels) en el texto
+            for key, value, index in ta.dump("1.0", "end", window=True):
+                try:
+                    widget = ta.nametowidget(value)
+                    if isinstance(widget, tk.Label):
+                        if widget.cget("text") == "☑":
+                            widget.configure(bg=self.bg_color, fg=self.fade_color)
+                        else:
+                            widget.configure(bg=self.bg_color, fg=self.fg_color)
+                except Exception:
+                    pass
 
     def change_size(self, new_size):
         """Actualiza el tamaño de la letra de manera global."""
@@ -303,7 +515,15 @@ class NoteshApp:
         target_text_cursor = "arrow" if self.hidden_cursor else "xterm"
         target_btn_cursor = "arrow" if self.hidden_cursor else "hand2"
         
-        self.text_area.config(cursor=target_text_cursor)
+        for ta in self.text_areas.values():
+            ta.config(cursor=target_text_cursor)
+            for key, value, index in ta.dump("1.0", "end", window=True):
+                try:
+                    widget = ta.nametowidget(value)
+                    if isinstance(widget, tk.Label):
+                        widget.config(cursor=target_btn_cursor)
+                except Exception:
+                    pass
         
         # Cursors para los bordes
         for frame, default_cursor in self.resizers.items():
@@ -311,14 +531,6 @@ class NoteshApp:
         
         for btn in self.toolbar_buttons:
             btn.config(cursor=target_btn_cursor)
-            
-        for key, value, index in self.text_area.dump("1.0", "end", window=True):
-            try:
-                widget = self.text_area.nametowidget(value)
-                if isinstance(widget, tk.Label):
-                    widget.config(cursor=target_btn_cursor)
-            except Exception:
-                pass
 
         if self.hidden_cursor:
             self.btn_cursor.config(fg=self.fg_color, bg=self.active_bg)
@@ -348,11 +560,14 @@ class NoteshApp:
         if self.typing_bold and event.char and event.keysym not in ('BackSpace', 'Delete', 'Return', 'Tab', 'Shift_L', 'Shift_R'):
             self.text_area.tag_add("bold", "insert -1c", "insert")
 
-    def _create_checkbox_widget(self, is_checked=False):
+    def _create_checkbox_widget(self, is_checked=False, target_text_area=None):
         """Crea y configura un widget de checkbox (tk.Label)."""
+        if target_text_area is None:
+            target_text_area = self.text_area
+            
         current_cursor = "arrow" if getattr(self, "hidden_cursor", False) else "hand2"
         cb_label = tk.Label(
-            self.text_area, text="☑" if is_checked else "☐", 
+            target_text_area, text="☑" if is_checked else "☐", 
             bg=self.bg_color, fg=self.fade_color if is_checked else self.fg_color, 
             font=("Segoe UI", 12), cursor=current_cursor, bd=0, padx=0, pady=0
         )
@@ -366,20 +581,43 @@ class NoteshApp:
             else:
                 cb_label.config(text="☐", fg=self.fg_color)
                 
-            for key, value, index in self.text_area.dump("1.0", "end", window=True):
+            for key, value, index in target_text_area.dump("1.0", "end", window=True):
                 if value == str(cb_label):
                     line_start = f"{index} linestart"
                     line_end = f"{index} lineend"
                     if cb_label.is_checked:
-                        self.text_area.tag_add("strike_small", line_start, line_end)
-                        self.text_area.tag_add("fade", line_start, line_end)
+                        target_text_area.tag_add("strike_small", line_start, line_end)
+                        target_text_area.tag_add("fade", line_start, line_end)
+                        
+                        # Hacer scroll suave para que la siguiente línea quede en la cabecera
+                        self.trigger_smooth_scroll()
                     else:
-                        self.text_area.tag_remove("strike_small", line_start, line_end)
-                        self.text_area.tag_remove("fade", line_start, line_end)
+                        target_text_area.tag_remove("strike_small", line_start, line_end)
+                        target_text_area.tag_remove("fade", line_start, line_end)
                     break
                     
         cb_label.bind("<Button-1>", on_check)
         return cb_label
+
+    def trigger_smooth_scroll(self):
+        """Inicia el proceso de scroll suave de una línea."""
+        linespace = int(self.text_font.metrics('linespace'))
+        self._scroll_steps += linespace
+        
+        if not self._is_scrolling:
+            self._is_scrolling = True
+            self._process_smooth_scroll()
+            
+    def _process_smooth_scroll(self):
+        """Procesa el scroll píxel a píxel para dar un efecto de animación fluida."""
+        if self._scroll_steps > 0:
+            # Scroll mínimo de 1 pixel o hasta el 20% del total que falta (suaviza acelerando si hay mucha cola)
+            step = min(self._scroll_steps, max(1, self._scroll_steps // 5))
+            self.text_area.yview_scroll(step, "pixels")
+            self._scroll_steps -= step
+            self.root.after(15, self._process_smooth_scroll)
+        else:
+            self._is_scrolling = False
 
     def insert_checkbox(self):
         """Inserta un checkbox en el inicio de la línea actual de texto."""
@@ -402,29 +640,33 @@ class NoteshApp:
     def save_notes(self):
         """Guarda el contenido de texto, los tags y los checkboxes en un archivo JSON."""
         try:
-            dump_data = self.text_area.dump("1.0", "end - 1c")
-            serialized = []
-            
-            for key, value, index in dump_data:
-                if key == "text":
-                    serialized.append({"type": "text", "val": value, "idx": index})
-                elif key == "tagon":
-                    if value in ("bold", "strike", "strike_small", "fade"):
-                        serialized.append({"type": "tagon", "val": value, "idx": index})
-                elif key == "tagoff":
-                    if value in ("bold", "strike", "strike_small", "fade"):
-                        serialized.append({"type": "tagoff", "val": value, "idx": index})
-                elif key == "window":
-                    try:
-                        widget = self.text_area.nametowidget(value)
-                        if isinstance(widget, tk.Label):
-                            is_checked = getattr(widget, "is_checked", False)
-                            serialized.append({"type": "checkbox", "val": is_checked, "idx": index})
-                    except Exception:
-                        pass
+            tabs_content = {}
+            for color, ta in self.text_areas.items():
+                dump_data = ta.dump("1.0", "end - 1c")
+                serialized = []
+                
+                for key, value, index in dump_data:
+                    if key == "text":
+                        serialized.append({"type": "text", "val": value, "idx": index})
+                    elif key == "tagon":
+                        if value in ("bold", "strike", "strike_small", "fade"):
+                            serialized.append({"type": "tagon", "val": value, "idx": index})
+                    elif key == "tagoff":
+                        if value in ("bold", "strike", "strike_small", "fade"):
+                            serialized.append({"type": "tagoff", "val": value, "idx": index})
+                    elif key == "window":
+                        try:
+                            widget = ta.nametowidget(value)
+                            if isinstance(widget, tk.Label):
+                                is_checked = getattr(widget, "is_checked", False)
+                                serialized.append({"type": "checkbox", "val": is_checked, "idx": index})
+                        except Exception:
+                            pass
+                tabs_content[color] = serialized
             
             state = {
-                "content": serialized,
+                "tabs_content": tabs_content,
+                "current_tab": self.current_tab,
                 "size": self.size_var.get(),
                 "theme": "dark" if self.is_dark_mode else "light",
                 "geometry": self.root.geometry()
@@ -445,7 +687,8 @@ class NoteshApp:
             with open(path, "r", encoding="utf-8") as f:
                 state = json.load(f)
                 
-            self.text_area.delete("1.0", "end")
+            for ta in self.text_areas.values():
+                ta.delete("1.0", "end")
             
             if "size" in state:
                 self.change_size(state["size"])
@@ -455,35 +698,46 @@ class NoteshApp:
             if "geometry" in state:
                 self.root.geometry(state["geometry"])
                 
-            content = state.get("content", [])
-            
-            # Primera pasada: Insertar texto y checkboxes secuencialmente
-            for item in content:
-                itype = item["type"]
-                ival = item["val"]
-                idx = item["idx"]
+            tabs_data = state.get("tabs_content", {})
+            if not tabs_data and "content" in state:
+                # Migración de datos antiguos
+                tabs_data[self.tab_colors[0]] = state["content"]
                 
-                if itype == "text":
-                    self.text_area.insert(idx, ival)
-                elif itype == "checkbox":
-                    cb_label = self._create_checkbox_widget(is_checked=ival)
-                    self.text_area.window_create(idx, window=cb_label)
+            for color, content in tabs_data.items():
+                if color not in self.text_areas:
+                    continue
+                ta = self.text_areas[color]
+                
+                # Primera pasada: Insertar texto y checkboxes secuencialmente
+                for item in content:
+                    itype = item["type"]
+                    ival = item["val"]
+                    idx = item["idx"]
                     
-            # Segunda pasada: Aplicar tags de estilo
-            tags_start = {}
-            for item in content:
-                itype = item["type"]
-                ival = item["val"]
-                idx = item["idx"]
-                
-                if itype == "tagon":
-                    if ival not in tags_start:
-                        tags_start[ival] = []
-                    tags_start[ival].append(idx)
-                elif itype == "tagoff":
-                    if ival in tags_start and tags_start[ival]:
-                        start_idx = tags_start[ival].pop(0)
-                        self.text_area.tag_add(ival, start_idx, idx)
+                    if itype == "text":
+                        ta.insert(idx, ival)
+                    elif itype == "checkbox":
+                        cb_label = self._create_checkbox_widget(is_checked=ival, target_text_area=ta)
+                        ta.window_create(idx, window=cb_label)
+                        
+                # Segunda pasada: Aplicar tags de estilo
+                tags_start = {}
+                for item in content:
+                    itype = item["type"]
+                    ival = item["val"]
+                    idx = item["idx"]
+                    
+                    if itype == "tagon":
+                        if ival not in tags_start:
+                            tags_start[ival] = []
+                        tags_start[ival].append(idx)
+                    elif itype == "tagoff":
+                        if ival in tags_start and tags_start[ival]:
+                            start_idx = tags_start[ival].pop(0)
+                            ta.tag_add(ival, start_idx, idx)
+                            
+            if "current_tab" in state and state["current_tab"] in self.tab_colors:
+                self.switch_tab(state["current_tab"])
                         
         except Exception as e:
             print(f"Error al cargar: {e}")
@@ -584,6 +838,8 @@ class NoteshApp:
         self.is_visible = not self.is_visible
         if self.is_visible:
             self.root.after(0, self.root.deiconify)
+            self.root.after(10, lambda: self.root.overrideredirect(True))
+            self.root.after(20, lambda: self.root.attributes("-toolwindow", True))
             self.root.after(50, self.make_invisible_to_capture)
         else:
             self.root.after(0, self.root.withdraw)
