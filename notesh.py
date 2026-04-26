@@ -3,6 +3,8 @@ from tkinter import font
 import threading
 import ctypes
 import keyboard
+import json
+import os
 from pystray import Icon, Menu, MenuItem
 from PIL import Image, ImageDraw
 
@@ -200,6 +202,12 @@ class NoteshApp:
         self.is_visible = True
         self.setup_tray()
         
+        # Cargar notas guardadas
+        self.load_notes()
+        
+        # Iniciar autoguardado (cada 10 segundos)
+        self.auto_save()
+        
         # Registrar el atajo de teclado global (Ctrl + Espacio)
         keyboard.add_hotkey('ctrl+space', self.on_hotkey)
         
@@ -340,33 +348,28 @@ class NoteshApp:
         if self.typing_bold and event.char and event.keysym not in ('BackSpace', 'Delete', 'Return', 'Tab', 'Shift_L', 'Shift_R'):
             self.text_area.tag_add("bold", "insert -1c", "insert")
 
-    def insert_checkbox(self):
-        """Inserta un checkbox en el inicio de la línea actual de texto."""
-        idx = self.text_area.index("insert linestart")
-        
+    def _create_checkbox_widget(self, is_checked=False):
+        """Crea y configura un widget de checkbox (tk.Label)."""
         current_cursor = "arrow" if getattr(self, "hidden_cursor", False) else "hand2"
         cb_label = tk.Label(
-            self.text_area, text="☐", bg=self.bg_color, fg=self.fg_color, 
+            self.text_area, text="☑" if is_checked else "☐", 
+            bg=self.bg_color, fg=self.fade_color if is_checked else self.fg_color, 
             font=("Segoe UI", 12), cursor=current_cursor, bd=0, padx=0, pady=0
         )
         
-        # Guardamos el estado en el propio label
-        cb_label.is_checked = False
+        cb_label.is_checked = is_checked
         
         def on_check(event):
             cb_label.is_checked = not cb_label.is_checked
-            
             if cb_label.is_checked:
                 cb_label.config(text="☑", fg=self.fade_color)
             else:
                 cb_label.config(text="☐", fg=self.fg_color)
                 
-            # Buscar este label concreto en el texto
             for key, value, index in self.text_area.dump("1.0", "end", window=True):
                 if value == str(cb_label):
                     line_start = f"{index} linestart"
                     line_end = f"{index} lineend"
-                    
                     if cb_label.is_checked:
                         self.text_area.tag_add("strike_small", line_start, line_end)
                         self.text_area.tag_add("fade", line_start, line_end)
@@ -376,13 +379,119 @@ class NoteshApp:
                     break
                     
         cb_label.bind("<Button-1>", on_check)
-        
-        # Insertar en el Text widget
+        return cb_label
+
+    def insert_checkbox(self):
+        """Inserta un checkbox en el inicio de la línea actual de texto."""
+        idx = self.text_area.index("insert linestart")
+        cb_label = self._create_checkbox_widget(is_checked=False)
         self.text_area.window_create(idx, window=cb_label)
         self.text_area.insert(idx, " ")
-        # Mover el cursor después del checkbox
         self.text_area.mark_set("insert", f"{idx} + 2c")
         self.text_area.focus_set()
+
+    # --- Funciones de Guardado y Carga ---
+    def get_save_path(self):
+        """Obtiene la ruta segura para guardar los datos (en AppData)."""
+        appdata = os.environ.get('APPDATA', os.path.expanduser('~'))
+        notesh_dir = os.path.join(appdata, 'Notesh')
+        if not os.path.exists(notesh_dir):
+            os.makedirs(notesh_dir)
+        return os.path.join(notesh_dir, 'notesh_save.json')
+
+    def save_notes(self):
+        """Guarda el contenido de texto, los tags y los checkboxes en un archivo JSON."""
+        try:
+            dump_data = self.text_area.dump("1.0", "end - 1c")
+            serialized = []
+            
+            for key, value, index in dump_data:
+                if key == "text":
+                    serialized.append({"type": "text", "val": value, "idx": index})
+                elif key == "tagon":
+                    if value in ("bold", "strike", "strike_small", "fade"):
+                        serialized.append({"type": "tagon", "val": value, "idx": index})
+                elif key == "tagoff":
+                    if value in ("bold", "strike", "strike_small", "fade"):
+                        serialized.append({"type": "tagoff", "val": value, "idx": index})
+                elif key == "window":
+                    try:
+                        widget = self.text_area.nametowidget(value)
+                        if isinstance(widget, tk.Label):
+                            is_checked = getattr(widget, "is_checked", False)
+                            serialized.append({"type": "checkbox", "val": is_checked, "idx": index})
+                    except Exception:
+                        pass
+            
+            state = {
+                "content": serialized,
+                "size": self.size_var.get(),
+                "theme": "dark" if self.is_dark_mode else "light",
+                "geometry": self.root.geometry()
+            }
+            
+            with open(self.get_save_path(), "w", encoding="utf-8") as f:
+                json.dump(state, f)
+        except Exception as e:
+            print(f"Error al guardar: {e}")
+
+    def load_notes(self):
+        """Carga las notas, el tamaño y el tema desde el archivo JSON si existe."""
+        path = self.get_save_path()
+        if not os.path.exists(path):
+            return
+            
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                state = json.load(f)
+                
+            self.text_area.delete("1.0", "end")
+            
+            if "size" in state:
+                self.change_size(state["size"])
+            if "theme" in state:
+                if (state["theme"] == "light" and self.is_dark_mode) or (state["theme"] == "dark" and not self.is_dark_mode):
+                    self.toggle_theme()
+            if "geometry" in state:
+                self.root.geometry(state["geometry"])
+                
+            content = state.get("content", [])
+            
+            # Primera pasada: Insertar texto y checkboxes secuencialmente
+            for item in content:
+                itype = item["type"]
+                ival = item["val"]
+                idx = item["idx"]
+                
+                if itype == "text":
+                    self.text_area.insert(idx, ival)
+                elif itype == "checkbox":
+                    cb_label = self._create_checkbox_widget(is_checked=ival)
+                    self.text_area.window_create(idx, window=cb_label)
+                    
+            # Segunda pasada: Aplicar tags de estilo
+            tags_start = {}
+            for item in content:
+                itype = item["type"]
+                ival = item["val"]
+                idx = item["idx"]
+                
+                if itype == "tagon":
+                    if ival not in tags_start:
+                        tags_start[ival] = []
+                    tags_start[ival].append(idx)
+                elif itype == "tagoff":
+                    if ival in tags_start and tags_start[ival]:
+                        start_idx = tags_start[ival].pop(0)
+                        self.text_area.tag_add(ival, start_idx, idx)
+                        
+        except Exception as e:
+            print(f"Error al cargar: {e}")
+
+    def auto_save(self):
+        """Función que se llama a sí misma periódicamente para guardar el estado."""
+        self.save_notes()
+        self.root.after(10000, self.auto_save) # Autoguardar cada 10 segundos
 
     # --- API de Windows e Invisibilidad ---
     def make_invisible_to_capture(self):
@@ -483,6 +592,7 @@ class NoteshApp:
         self.root.after(0, lambda: self.root.attributes("-alpha", alpha))
         
     def exit_app(self, icon, item):
+        self.save_notes()
         self.icon.stop()
         self.root.after(0, self.root.destroy)
         
