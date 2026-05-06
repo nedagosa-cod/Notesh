@@ -1,11 +1,14 @@
 import tkinter as tk
 from tkinter import font
+from tkinter import font, simpledialog
 import threading
 import ctypes
 import keyboard
 import json
 import os
 import time
+from datetime import datetime
+from groq import Groq
 from pystray import Icon, Menu, MenuItem
 from PIL import Image, ImageDraw
 
@@ -215,8 +218,15 @@ class NoteshApp:
             bd=0, activebackground=self.active_bg, activeforeground=self.fg_color, cursor="hand2", command=self.change_text_color
         )
         self.btn_color.pack(side="left", padx=5)
+
+        # Botón de IA
+        self.btn_ai = tk.Button(
+            self.toolbar, text="🤖", bg=self.toolbar_bg, fg=self.fg_color, font=("Segoe UI", 12),
+            bd=0, activebackground=self.active_bg, activeforeground=self.fg_color, cursor="hand2", command=self.open_ai_chat
+        )
+        self.btn_ai.pack(side="left", padx=5)
         
-        self.toolbar_buttons = [self.btn_check, self.btn_bold, self.size_menu_btn, self.btn_cursor, self.btn_theme, self.btn_shortcuts, self.btn_code, self.btn_color]
+        self.toolbar_buttons = [self.btn_check, self.btn_bold, self.size_menu_btn, self.btn_cursor, self.btn_theme, self.btn_shortcuts, self.btn_code, self.btn_color, self.btn_ai]
             
         # --- Área de texto principal y Pestañas ---
         # Pestañas de Colores
@@ -232,10 +242,12 @@ class NoteshApp:
         self.btn_add_tab.bind("<Button-1>", lambda e: self.add_new_tab_dialog())
 
         self.tab_ids = [] # Lista ordenada de IDs de pestañas
-        self.tabs_info = {} # Datos de cada pestaña: {id: color}
+        self.tabs_info = {} # Datos de cada pestaña: {id: {color, type}}
         self.tab_buttons = {} # Widgets de botón: {id: Frame}
         self.text_areas = {} # Widgets de texto: {id: Text}
         self.current_tab_id = None
+        self.groq_api_key = None
+        self.ai_client = None
         
         # --- Buscador Global ---
         self.search_frame = tk.Frame(self.inner_frame, bg=self.bg_color)
@@ -345,12 +357,12 @@ class NoteshApp:
         # Actualizar resaltado de código para la nueva pestaña
         self.refresh_highlighting()
 
-    def add_tab(self, color):
-        """Crea internamente una nueva pestaña con un color dado."""
+    def add_tab(self, color, tab_type="text"):
+        """Crea internamente una nueva pestaña con un color y tipo dado."""
         import uuid
         tab_id = str(uuid.uuid4())
         self.tab_ids.append(tab_id)
-        self.tabs_info[tab_id] = color
+        self.tabs_info[tab_id] = {"color": color, "type": tab_type}
         
         # 1. Crear botón de pestaña
         btn = tk.Frame(self.tabs_frame, bg=color, width=30, height=8, cursor="hand2")
@@ -377,6 +389,11 @@ class NoteshApp:
         ta.tag_configure("strike_small", font=self.strike_small_font)
         ta.tag_configure("fade", foreground=self.fade_color)
         
+        # Tags específicos de Chat AI
+        ta.tag_configure("ai_user", foreground="#9cdcfe", font=self.bold_font)
+        ta.tag_configure("ai_bot", foreground="#ce9178", font=self.bold_font)
+        ta.tag_configure("ai_system", foreground=self.fade_color, font=self.bold_font)
+        
         # Configurar tags de código
         theme = self.themes["dark" if self.is_dark_mode else "light"]
         ta.tag_configure("code_block", font=self.code_font, background=theme["code_bg"])
@@ -390,13 +407,68 @@ class NoteshApp:
         ta.tag_configure("code_func", foreground=theme["code_func"])
         
         # Prioridades
-        for tag in ["code_block", "code_op", "code_num", "code_kw", "code_func", "code_attr", "code_tag", "code_str", "code_comm"]:
+        for tag in ["code_block", "code_op", "code_num", "code_kw", "code_func", "code_attr", "code_tag", "code_str", "code_comm", "ai_user", "ai_bot"]:
             ta.tag_raise(tag)
             
         ta.bind("<KeyRelease>", self.on_key_release)
-        self.text_areas[tab_id] = ta
         
+        if tab_type == "chat":
+            ta.insert("end", "🤖 Chat con IA Gemini Activo\n", "ai_system")
+            ta.insert("end", "Escribe tu mensaje y presiona Enter para enviar.\n\n", "fade")
+            ta.bind("<Return>", lambda e, tid=tab_id: self.send_ai_message(tid))
+            
+        self.text_areas[tab_id] = ta
         return tab_id
+
+    def open_ai_chat(self):
+        """Abre una nueva pestaña de chat con Groq, solicitando API key si es necesario."""
+        if not self.groq_api_key:
+            key = simpledialog.askstring("Groq API Key", "Introduce tu API Key de Groq (AI Studio):", parent=self.root)
+            if key:
+                self.groq_api_key = key
+                self.ai_client = Groq(api_key=self.groq_api_key)
+            else:
+                return
+
+        if not self.ai_client:
+            self.ai_client = Groq(api_key=self.groq_api_key)
+
+        new_id = self.add_tab("#f47c20", tab_type="chat") # Naranja Groq
+        self.switch_tab(new_id)
+
+    def send_ai_message(self, tab_id):
+        """Envía el mensaje actual a Groq y muestra la respuesta."""
+        ta = self.text_areas[tab_id]
+        last_line_idx = ta.index("end-1c linestart")
+        query = ta.get(last_line_idx, "end-1c").strip()
+        
+        if not query:
+            return "break"
+
+        ta.delete(last_line_idx, "end")
+        ta.insert("end", f"\n👤 Tú: {query}\n", "ai_user")
+        ta.insert("end", "⚡ Groq: Pensando...", "ai_bot")
+        ta.update()
+
+        def call_groq():
+            try:
+                chat_completion = self.ai_client.chat.completions.create(
+                    messages=[{"role": "user", "content": query}],
+                    model="llama-3.3-70b-versatile",
+                )
+                response_text = chat_completion.choices[0].message.content
+                # Borrar "Pensando..." y poner la respuesta
+                self.root.after(0, lambda: ta.delete("end-2c linestart", "end"))
+                self.root.after(0, lambda: ta.insert("end", f"⚡ Groq: {response_text}\n\n", "ai_bot"))
+            except Exception as e:
+                err_msg = str(e)
+                self.root.after(0, lambda msg=err_msg: ta.insert("end", f"\n❌ Error: {msg}\n\n", "ai_system"))
+            finally:
+                self.root.after(0, lambda: ta.see("end"))
+                self.root.after(0, self.save_notes)
+
+        threading.Thread(target=call_groq, daemon=True).start()
+        return "break"
 
     def add_new_tab_dialog(self):
         """Muestra un selector de color y añade una nueva pestaña."""
@@ -752,6 +824,9 @@ class NoteshApp:
             ta.tag_configure("code_num", foreground=theme.get("code_num", self.fg_color))
             ta.tag_configure("code_op", foreground=theme.get("code_op", self.fg_color))
             ta.tag_configure("code_func", foreground=theme.get("code_func", self.fg_color))
+            ta.tag_configure("ai_user", foreground="#9cdcfe", font=self.bold_font)
+            ta.tag_configure("ai_bot", foreground="#ce9178", font=self.bold_font)
+            ta.tag_configure("ai_system", foreground=self.fade_color, font=self.bold_font)
         
             # Actualizar checkboxes existentes (labels) en el texto
             for key, value, index in ta.dump("1.0", "end", window=True):
@@ -988,7 +1063,8 @@ class NoteshApp:
             tabs_data = []
             for tid in self.tab_ids:
                 ta = self.text_areas[tid]
-                color = self.tabs_info[tid]
+                color = self.tabs_info[tid]["color"]
+                tab_type = self.tabs_info[tid].get("type", "text")
                 dump_data = ta.dump("1.0", "end - 1c")
                 serialized = []
                 
@@ -996,10 +1072,10 @@ class NoteshApp:
                     if key == "text":
                         serialized.append({"type": "text", "val": value, "idx": index})
                     elif key == "tagon":
-                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func") or value.startswith("fg_"):
+                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func", "ai_user", "ai_bot", "ai_system") or value.startswith("fg_"):
                             serialized.append({"type": "tagon", "val": value, "idx": index})
                     elif key == "tagoff":
-                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func") or value.startswith("fg_"):
+                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func", "ai_user", "ai_bot", "ai_system") or value.startswith("fg_"):
                             serialized.append({"type": "tagoff", "val": value, "idx": index})
                     elif key == "window":
                         try:
@@ -1009,11 +1085,12 @@ class NoteshApp:
                                 serialized.append({"type": "checkbox", "val": is_checked, "idx": index})
                         except Exception:
                             pass
-                tabs_data.append({"color": color, "content": serialized, "id": tid})
+                tabs_data.append({"color": color, "type": tab_type, "content": serialized, "id": tid})
             
             state = {
                 "tabs_data": tabs_data,
                 "current_tab_id": self.current_tab_id,
+                "groq_api_key": self.groq_api_key,
                 "size": self.size_var.get(),
                 "theme": "dark" if self.is_dark_mode else "light",
                 "geometry": self.root.geometry()
@@ -1044,17 +1121,21 @@ class NoteshApp:
                     self.toggle_theme()
             if "geometry" in state:
                 self.root.geometry(state["geometry"])
+            if "groq_api_key" in state and state["groq_api_key"]:
+                self.groq_api_key = state["groq_api_key"]
+                self.ai_client = Groq(api_key=self.groq_api_key)
                 
             tabs_data = state.get("tabs_data", [])
             if not tabs_data and "tabs_content" in state:
                 # Migración de formato antiguo (diccionario por colores)
                 for color, content in state["tabs_content"].items():
-                    tabs_data.append({"color": color, "content": content})
+                    tabs_data.append({"color": color, "type": "text", "content": content})
                 
             for item in tabs_data:
                 color = item.get("color", "#ffffff")
+                tab_type = item.get("type", "text")
                 content = item.get("content", [])
-                tid = self.add_tab(color)
+                tid = self.add_tab(color, tab_type=tab_type)
                 ta = self.text_areas[tid]
                 
                 # Primera pasada: Insertar texto y checkboxes secuencialmente
