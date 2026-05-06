@@ -1304,5 +1304,8 @@ class NoteshApp:
         self.root.mainloop()
 
 if __name__ == "__main__":
-    app = NoteshApp()
-    app.run()
+    try:
+        app = NoteshApp()
+        app.run()
+    except KeyboardInterrupt:
+        pass
