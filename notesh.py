@@ -1,18 +1,15 @@
 import tkinter as tk
-from tkinter import font
 from tkinter import font, simpledialog
 import threading
 import ctypes
 import keyboard
-import json
-import os
 import time
-from datetime import datetime
 from groq import Groq
-from pygments.lexers import TsxLexer
-from pygments.token import Token
 from pystray import Icon, Menu, MenuItem
 from PIL import Image, ImageDraw
+from notesh_arch.theme_config import THEMES, DEFAULT_COLORS
+from notesh_arch.highlight_service import HighlightService
+from notesh_arch.persistence_service import PersistenceService
 
 # Constantes de la API de Windows
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
@@ -31,49 +28,13 @@ class NoteshApp:
         
         # Tamaño basado en la imagen (más alargada)
         self.root.geometry("350x450+100+100")
+
+        self.highlight_service = HighlightService()
+        self.persistence_service = PersistenceService()
         
         # Colores del tema
         self.is_dark_mode = True
-        self.themes = {
-            "dark": {
-                "bg_color": "#111111",
-                "fg_color": "#e0e0e0",
-                "toolbar_bg": "#111111",
-                "border_color": "#cccccc",
-                "active_bg": "#333333",
-                "fade_color": "#666666",
-                "code_bg": "#1e1e1e",
-                "code_kw": "#569cd6",
-                "code_str": "#ce9178",
-                "code_tag": "#4ec9b0",
-                "code_attr": "#9cdcfe",
-                "code_comm": "#6a9955",
-                "code_num": "#b5cea8",
-                "code_op": "#d4d4d4",
-                "code_func": "#dcdcaa",
-                "code_type": "#4ec9b0",
-                "code_var": "#9cdcfe"
-            },
-            "light": {
-                "bg_color": "#ffffff",
-                "fg_color": "#111111",
-                "toolbar_bg": "#f5f5f5",
-                "border_color": "#888888",
-                "active_bg": "#dddddd",
-                "fade_color": "#aaaaaa",
-                "code_bg": "#f3f3f3",
-                "code_kw": "#0000ff",
-                "code_str": "#a31515",
-                "code_tag": "#800000",
-                "code_attr": "#ff0000",
-                "code_comm": "#008000",
-                "code_num": "#098658",
-                "code_op": "#000000",
-                "code_func": "#795e26",
-                "code_type": "#267f99",
-                "code_var": "#001080"
-            }
-        }
+        self.themes = THEMES
         self.bg_color = self.themes["dark"]["bg_color"]
         self.fg_color = self.themes["dark"]["fg_color"]
         self.toolbar_bg = self.themes["dark"]["toolbar_bg"]
@@ -292,7 +253,7 @@ class NoteshApp:
         self.search_var.trace_add("write", lambda *args: self.perform_search())
 
         # Colores por defecto para nuevas notas si no hay guardadas
-        self.default_colors = ["#ff5555", "#55ff55", "#5555ff", "#ffff55", "#ff55ff", "#55ffff"]
+        self.default_colors = DEFAULT_COLORS
 
         # Configuramos las fuentes globales (así actualizar el tamaño actualiza todo de golpe)
         base_family = "Comic Sans MS"
@@ -919,69 +880,11 @@ class NoteshApp:
 
     def refresh_highlighting(self):
         """Busca bloques de código y aplica resaltado avanzado usando Pygments."""
-        import re
-        for tid, ta in self.text_areas.items():
-            content = ta.get("1.0", "end")
-            
-            # Limpiar tags previos
-            for tag in ["code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func", "code_type", "code_var"]:
-                ta.tag_remove(tag, "1.0", "end")
-                
-            # Encontrar bloques entre ``` y ```
-            for match in re.finditer(r"```(.*?)```", content, re.DOTALL):
-                block_start_idx = ta.index(f"1.0 + {match.start()} c")
-                block_end_idx = ta.index(f"1.0 + {match.end()} c")
-                ta.tag_add("code_block", block_start_idx, block_end_idx)
-                
-                block_content = match.group(1)
-                if not block_content.strip():
-                    continue
-                    
-                # Offset para Pygments (después de ```)
-                offset = match.start() + 3
-                
-                lexer = TsxLexer()
-                tokens = list(lexer.get_tokens(block_content))
-                
-                current_offset = offset
-                for token_type, value in tokens:
-                    token_len = len(value)
-                    t_start = ta.index(f"1.0 + {current_offset} c")
-                    t_end = ta.index(f"1.0 + {current_offset + token_len} c")
-                    
-                    tag = self.get_tag_for_token(token_type)
-                    if tag:
-                        ta.tag_add(tag, t_start, t_end)
-                    
-                    current_offset += token_len
-
-            # Prioridades
-            for tag in ["code_op", "code_num", "code_kw", "code_var", "code_func", "code_type", "code_attr", "code_tag", "code_str", "code_comm"]:
-                ta.tag_raise(tag)
+        self.highlight_service.refresh(self)
 
     def get_tag_for_token(self, token_type):
         """Mapea tipos de tokens de Pygments a nuestros tags de Tkinter."""
-        if token_type in Token.Keyword or token_type in Token.Keyword.Declaration:
-            return "code_kw"
-        if token_type in Token.Literal.String:
-            return "code_str"
-        if token_type in Token.Name.Tag:
-            return "code_tag"
-        if token_type in Token.Name.Attribute:
-            return "code_attr"
-        if token_type in Token.Comment:
-            return "code_comm"
-        if token_type in Token.Number:
-            return "code_num"
-        if token_type in Token.Operator:
-            return "code_op"
-        if token_type in Token.Name.Function or token_type in Token.Name.Builtin:
-            return "code_func"
-        if token_type in Token.Name.Type or token_type in Token.Name.Class or token_type in Token.Keyword.Type:
-            return "code_type"
-        if token_type in Token.Name.Variable or token_type in Token.Name.Other:
-            return "code_var"
-        return None
+        return self.highlight_service.get_tag_for_token(token_type)
     def insert_code_block(self):
         """Inserta un bloque de código JSX vacío."""
         self.text_area.insert("insert", "\n```\n\n```\n")
@@ -1060,133 +963,19 @@ class NoteshApp:
     # --- Funciones de Guardado y Carga ---
     def get_save_path(self):
         """Obtiene la ruta segura para guardar los datos (en AppData)."""
-        appdata = os.environ.get('APPDATA', os.path.expanduser('~'))
-        notesh_dir = os.path.join(appdata, 'Notesh')
-        if not os.path.exists(notesh_dir):
-            os.makedirs(notesh_dir)
-        return os.path.join(notesh_dir, 'notesh_save.json')
+        return self.persistence_service.get_save_path()
 
     def save_notes(self):
         """Guarda el contenido de texto, los tags y los checkboxes en un archivo JSON."""
         try:
-            tabs_data = []
-            for tid in self.tab_ids:
-                ta = self.text_areas[tid]
-                color = self.tabs_info[tid]["color"]
-                tab_type = self.tabs_info[tid].get("type", "text")
-                dump_data = ta.dump("1.0", "end - 1c")
-                serialized = []
-                
-                for key, value, index in dump_data:
-                    if key == "text":
-                        serialized.append({"type": "text", "val": value, "idx": index})
-                    elif key == "tagon":
-                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func", "ai_user", "ai_bot", "ai_system") or value.startswith("fg_"):
-                            serialized.append({"type": "tagon", "val": value, "idx": index})
-                    elif key == "tagoff":
-                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func", "ai_user", "ai_bot", "ai_system") or value.startswith("fg_"):
-                            serialized.append({"type": "tagoff", "val": value, "idx": index})
-                    elif key == "window":
-                        try:
-                            widget = ta.nametowidget(value)
-                            if isinstance(widget, tk.Label):
-                                is_checked = getattr(widget, "is_checked", False)
-                                serialized.append({"type": "checkbox", "val": is_checked, "idx": index})
-                        except Exception:
-                            pass
-                tabs_data.append({"color": color, "type": tab_type, "content": serialized, "id": tid})
-            
-            state = {
-                "tabs_data": tabs_data,
-                "current_tab_id": self.current_tab_id,
-                "groq_api_key": self.groq_api_key,
-                "size": self.size_var.get(),
-                "theme": "dark" if self.is_dark_mode else "light",
-                "geometry": self.root.geometry()
-            }
-            
-            with open(self.get_save_path(), "w", encoding="utf-8") as f:
-                json.dump(state, f)
+            self.persistence_service.save(self)
         except Exception as e:
             print(f"Error al guardar: {e}")
 
     def load_notes(self):
         """Carga las notas, el tamaño y el tema desde el archivo JSON si existe."""
-        path = self.get_save_path()
-        if not os.path.exists(path):
-            return
-            
         try:
-            with open(path, "r", encoding="utf-8") as f:
-                state = json.load(f)
-                
-            for ta in self.text_areas.values():
-                ta.delete("1.0", "end")
-            
-            if "size" in state:
-                self.change_size(state["size"])
-            if "theme" in state:
-                if (state["theme"] == "light" and self.is_dark_mode) or (state["theme"] == "dark" and not self.is_dark_mode):
-                    self.toggle_theme()
-            if "geometry" in state:
-                self.root.geometry(state["geometry"])
-            if "groq_api_key" in state and state["groq_api_key"]:
-                self.groq_api_key = state["groq_api_key"]
-                self.ai_client = Groq(api_key=self.groq_api_key)
-                
-            tabs_data = state.get("tabs_data", [])
-            if not tabs_data and "tabs_content" in state:
-                # Migración de formato antiguo (diccionario por colores)
-                for color, content in state["tabs_content"].items():
-                    tabs_data.append({"color": color, "type": "text", "content": content})
-                
-            for item in tabs_data:
-                color = item.get("color", "#ffffff")
-                tab_type = item.get("type", "text")
-                content = item.get("content", [])
-                tid = self.add_tab(color, tab_type=tab_type)
-                ta = self.text_areas[tid]
-                
-                # Primera pasada: Insertar texto y checkboxes secuencialmente
-                for c_item in content:
-                    itype = c_item["type"]
-                    ival = c_item["val"]
-                    idx = c_item["idx"]
-                    
-                    if itype == "text":
-                        ta.insert(idx, ival)
-                    elif itype == "checkbox":
-                        cb_label = self._create_checkbox_widget(is_checked=ival, target_text_area=ta)
-                        ta.window_create(idx, window=cb_label)
-                        
-                # Segunda pasada: Aplicar tags de estilo
-                tags_start = {}
-                for c_item in content:
-                    itype = c_item["type"]
-                    ival = c_item["val"]
-                    idx = c_item["idx"]
-                    
-                    if itype == "tagon":
-                        if ival not in tags_start:
-                            tags_start[ival] = []
-                        tags_start[ival].append(idx)
-                    elif itype == "tagoff":
-                        if ival in tags_start and tags_start[ival]:
-                            start_idx = tags_start[ival].pop(0)
-                            # Si es un tag de color dinámico, configurarlo antes de aplicar
-                            if ival.startswith("fg_"):
-                                color_val = ival.split("_")[1]
-                                ta.tag_configure(ival, foreground=color_val)
-                            ta.tag_add(ival, start_idx, idx)
-                            
-            if "current_tab_id" in state and state["current_tab_id"] in self.tab_ids:
-                self.switch_tab(state["current_tab_id"])
-            elif self.tab_ids:
-                self.switch_tab(self.tab_ids[0])
-            
-            # Refrescar resaltado tras cargar
-            self.refresh_highlighting()
-                        
+            self.persistence_service.load(self)
         except Exception as e:
             print(f"Error al cargar: {e}")
 
