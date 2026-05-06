@@ -2,8 +2,12 @@ import tkinter as tk
 from tkinter import font, simpledialog
 import threading
 import ctypes
-import keyboard
 import time
+import sys
+try:
+    import keyboard
+except Exception:
+    keyboard = None
 from groq import Groq
 from pystray import Icon, Menu, MenuItem
 from PIL import Image, ImageDraw
@@ -16,13 +20,15 @@ WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 class NoteshApp:
     def __init__(self):
+        self.is_windows = sys.platform.startswith("win")
         self.root = tk.Tk()
         self.root.title("Notesh")
         
         # Eliminar bordes y ocultar de la barra de tareas
         self.root.overrideredirect(True)
         # Forzar que Windows no muestre icono en la barra de tareas
-        self.root.attributes("-toolwindow", True)
+        if self.is_windows:
+            self.root.attributes("-toolwindow", True)
         # Siempre por encima
         self.root.attributes("-topmost", True)
         
@@ -293,10 +299,15 @@ class NoteshApp:
         self._was_ctrl_pressed = False
         self._pre_ctrl_geometry = ""
         self.root.bind_all("<MouseWheel>", self.on_mousewheel)
-        self._input_monitor_loop()
+        if self.is_windows:
+            self._input_monitor_loop()
         
         # Registrar el atajo de teclado global (Ctrl + Espacio)
-        keyboard.add_hotkey('ctrl+space', self.on_hotkey)
+        if keyboard is not None:
+            try:
+                keyboard.add_hotkey('ctrl+space', self.on_hotkey)
+            except Exception:
+                pass
         
     def switch_tab(self, tab_id):
         """Cambia a la pestaña con el ID seleccionado."""
@@ -593,6 +604,9 @@ class NoteshApp:
 
     def _input_monitor_loop(self):
         """Monitor de atajos de ratón y teclado (Ctrl para mover, MB4/MB5 para checks)."""
+        if not self.is_windows:
+            return
+
         VK_CONTROL = 0x11
         VK_XBUTTON1 = 0x05
         VK_XBUTTON2 = 0x06
@@ -725,7 +739,8 @@ class NoteshApp:
             self.root.deiconify()
             # Asegurarnos de que no aparezca en la barra de tareas tras mostrarse
             self.root.overrideredirect(True)
-            self.root.attributes("-toolwindow", True)
+            if self.is_windows:
+                self.root.attributes("-toolwindow", True)
             
             # La ventana puede no tomar foco inmediatamente, así que forzamos
             self.root.lift()
@@ -986,6 +1001,9 @@ class NoteshApp:
 
     # --- API de Windows e Invisibilidad ---
     def make_invisible_to_capture(self):
+        if not self.is_windows:
+            return
+
         self.root.update_idletasks()
         try:
             hwnd = int(self.root.wm_frame(), 16)
@@ -1076,7 +1094,8 @@ class NoteshApp:
         if self.is_visible:
             self.root.after(0, self.root.deiconify)
             self.root.after(10, lambda: self.root.overrideredirect(True))
-            self.root.after(20, lambda: self.root.attributes("-toolwindow", True))
+            if self.is_windows:
+                self.root.after(20, lambda: self.root.attributes("-toolwindow", True))
             self.root.after(50, self.make_invisible_to_capture)
         else:
             self.root.after(0, self.root.withdraw)
