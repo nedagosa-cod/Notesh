@@ -36,7 +36,16 @@ class NoteshApp:
                 "toolbar_bg": "#111111",
                 "border_color": "#cccccc",
                 "active_bg": "#333333",
-                "fade_color": "#666666"
+                "fade_color": "#666666",
+                "code_bg": "#1e1e1e",
+                "code_kw": "#569cd6",
+                "code_str": "#ce9178",
+                "code_tag": "#4ec9b0",
+                "code_attr": "#9cdcfe",
+                "code_comm": "#6a9955",
+                "code_num": "#b5cea8",
+                "code_op": "#d4d4d4",
+                "code_func": "#dcdcaa"
             },
             "light": {
                 "bg_color": "#ffffff",
@@ -44,7 +53,16 @@ class NoteshApp:
                 "toolbar_bg": "#f5f5f5",
                 "border_color": "#888888",
                 "active_bg": "#dddddd",
-                "fade_color": "#aaaaaa"
+                "fade_color": "#aaaaaa",
+                "code_bg": "#f3f3f3",
+                "code_kw": "#0000ff",
+                "code_str": "#a31515",
+                "code_tag": "#800000",
+                "code_attr": "#ff0000",
+                "code_comm": "#008000",
+                "code_num": "#098658",
+                "code_op": "#000000",
+                "code_func": "#795e26"
             }
         }
         self.bg_color = self.themes["dark"]["bg_color"]
@@ -183,60 +201,60 @@ class NoteshApp:
             bd=0, activebackground=self.active_bg, activeforeground=self.fg_color, cursor="hand2", command=self.toggle_shortcuts
         )
         self.btn_shortcuts.pack(side="left", padx=5)
+
+        # Botón de Código (JSX)
+        self.btn_code = tk.Button(
+            self.toolbar, text="</>", bg=self.toolbar_bg, fg=self.fg_color, font=("Segoe UI", 12, "bold"),
+            bd=0, activebackground=self.active_bg, activeforeground=self.fg_color, cursor="hand2", command=self.insert_code_block
+        )
+        self.btn_code.pack(side="left", padx=5)
         
-        self.toolbar_buttons = [self.btn_check, self.btn_bold, self.size_menu_btn, self.btn_cursor, self.btn_theme, self.btn_shortcuts]
+        self.toolbar_buttons = [self.btn_check, self.btn_bold, self.size_menu_btn, self.btn_cursor, self.btn_theme, self.btn_shortcuts, self.btn_code]
             
         # --- Área de texto principal y Pestañas ---
         # Pestañas de Colores
         self.tabs_frame = tk.Frame(self.inner_frame, bg=self.bg_color)
         self.tabs_frame.pack(fill="x", padx=10, pady=(0, 0))
         
-        self.tab_colors = ["#ff5555", "#55ff55", "#5555ff", "#ffff55", "#ff55ff", "#55ffff"]
-        self.current_tab = self.tab_colors[0]
-        self.tab_buttons = {}
+        # Botón para añadir pestaña (+)
+        self.btn_add_tab = tk.Label(
+            self.tabs_frame, text="+", bg=self.bg_color, fg=self.fg_color, 
+            font=("Segoe UI", 14, "bold"), cursor="hand2", padx=5
+        )
+        self.btn_add_tab.pack(side="right", padx=5)
+        self.btn_add_tab.bind("<Button-1>", lambda e: self.add_new_tab_dialog())
+
+        self.tab_ids = [] # Lista ordenada de IDs de pestañas
+        self.tabs_info = {} # Datos de cada pestaña: {id: color}
+        self.tab_buttons = {} # Widgets de botón: {id: Frame}
+        self.text_areas = {} # Widgets de texto: {id: Text}
+        self.current_tab_id = None
         
-        for color in self.tab_colors:
-            btn = tk.Frame(self.tabs_frame, bg=color, width=30, height=8, cursor="hand2")
-            btn.pack(side="left", padx=2, pady=4)
-            btn.pack_propagate(False)
-            btn.bind("<Button-1>", lambda e, c=color: self.switch_tab(c))
-            self.tab_buttons[color] = btn
-            
-        self.tab_buttons[self.current_tab].config(highlightbackground=self.fg_color, highlightthickness=1)
+        # Colores por defecto para nuevas notas si no hay guardadas
+        self.default_colors = ["#ff5555", "#55ff55", "#5555ff", "#ffff55", "#ff55ff", "#55ffff"]
 
         # Configuramos las fuentes globales (así actualizar el tamaño actualiza todo de golpe)
         base_family = "Comic Sans MS"
+        code_family = "Consolas" if "Consolas" in font.families() else "Courier New"
         self.text_font = font.Font(family=base_family, size=self.size_var.get(), weight="normal")
         self.bold_font = font.Font(family=base_family, size=self.size_var.get(), weight="bold")
+        self.code_font = font.Font(family=code_family, size=self.size_var.get() - 1, weight="normal")
         self.strike_font = font.Font(family=base_family, size=self.size_var.get(), overstrike=1)
         self.strike_small_font = font.Font(family=base_family, size=self.size_var.get() - 2, overstrike=1)
         
-        self.text_areas = {}
-        for color in self.tab_colors:
-            ta = tk.Text(
-                self.inner_frame, bg=self.bg_color, fg=self.fg_color, insertbackground="white", 
-                bd=0, highlightthickness=0, padx=15, pady=10, font=self.text_font, wrap="word"
-            )
-            
-            # Configurar tags
-            ta.tag_configure("bold", font=self.bold_font)
-            ta.tag_configure("strike", font=self.strike_font)
-            ta.tag_configure("strike_small", font=self.strike_small_font)
-            ta.tag_configure("fade", foreground=self.fade_color)
-            
-            ta.bind("<KeyRelease>", self.on_key_release)
-            self.text_areas[color] = ta
-            
-        self.text_area = self.text_areas[self.current_tab]
-        self.text_area.pack(expand=True, fill="both")
+        # Cargar notas guardadas (ahora maneja pestañas dinámicas)
+        self.load_notes()
         
+        # Si tras cargar no hay pestañas, crear las de por defecto
+        if not self.tab_ids:
+            for color in self.default_colors:
+                self.add_tab(color)
+            self.switch_tab(self.tab_ids[0])
+            
         # Configurar la invisibilidad para capturas de pantalla
         self.make_invisible_to_capture()
         self.is_visible = True
         self.setup_tray()
-        
-        # Cargar notas guardadas
-        self.load_notes()
         
         # Iniciar autoguardado (cada 10 segundos)
         self.auto_save()
@@ -252,31 +270,118 @@ class NoteshApp:
         self._ctrl_double_tapped = False
         self._was_ctrl_pressed = False
         self._pre_ctrl_geometry = ""
-        self._ctrl_opacity = 0.5
         self.root.bind_all("<MouseWheel>", self.on_mousewheel)
         self._input_monitor_loop()
         
         # Registrar el atajo de teclado global (Ctrl + Espacio)
         keyboard.add_hotkey('ctrl+space', self.on_hotkey)
         
-    def switch_tab(self, color):
-        """Cambia a la pestaña del color seleccionado."""
-        if color == self.current_tab:
+    def switch_tab(self, tab_id):
+        """Cambia a la pestaña con el ID seleccionado."""
+        if tab_id == self.current_tab_id or tab_id not in self.tab_ids:
             return
             
         # Actualizar indicador visual
-        self.tab_buttons[self.current_tab].config(highlightthickness=0)
-        self.tab_buttons[color].config(highlightbackground=self.fg_color, highlightthickness=1)
+        if self.current_tab_id and self.current_tab_id in self.tab_buttons:
+            self.tab_buttons[self.current_tab_id].config(highlightthickness=0)
+        
+        self.tab_buttons[tab_id].config(highlightbackground=self.fg_color, highlightthickness=1)
         
         # Cambiar el área de texto visible
-        self.text_areas[self.current_tab].pack_forget()
-        self.current_tab = color
-        self.text_area = self.text_areas[self.current_tab]
+        if self.current_tab_id:
+            self.text_areas[self.current_tab_id].pack_forget()
+            
+        self.current_tab_id = tab_id
+        self.text_area = self.text_areas[self.current_tab_id]
         self.text_area.pack(expand=True, fill="both")
         
         # Asegurarse de que el cursor se muestre u oculte según la configuración global
         target_cursor = "arrow" if getattr(self, "hidden_cursor", False) else "xterm"
         self.text_area.config(cursor=target_cursor)
+        
+        # Actualizar resaltado de código para la nueva pestaña
+        self.refresh_highlighting()
+
+    def add_tab(self, color):
+        """Crea internamente una nueva pestaña con un color dado."""
+        import uuid
+        tab_id = str(uuid.uuid4())
+        self.tab_ids.append(tab_id)
+        self.tabs_info[tab_id] = color
+        
+        # 1. Crear botón de pestaña
+        btn = tk.Frame(self.tabs_frame, bg=color, width=30, height=8, cursor="hand2")
+        btn.pack(side="left", padx=2, pady=4)
+        btn.pack_propagate(False)
+        btn.bind("<Button-1>", lambda e, tid=tab_id: self.switch_tab(tid))
+        
+        # Menú contextual para eliminar
+        menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Eliminar nota", command=lambda tid=tab_id: self.delete_tab(tid))
+        btn.bind("<Button-3>", lambda e: menu.post(e.x_root, e.y_root))
+        
+        self.tab_buttons[tab_id] = btn
+        
+        # 2. Crear área de texto
+        ta = tk.Text(
+            self.inner_frame, bg=self.bg_color, fg=self.fg_color, insertbackground=self.fg_color, 
+            bd=0, highlightthickness=0, padx=15, pady=10, font=self.text_font, wrap="word"
+        )
+        
+        # Configurar tags básicos
+        ta.tag_configure("bold", font=self.bold_font)
+        ta.tag_configure("strike", font=self.strike_font)
+        ta.tag_configure("strike_small", font=self.strike_small_font)
+        ta.tag_configure("fade", foreground=self.fade_color)
+        
+        # Configurar tags de código
+        theme = self.themes["dark" if self.is_dark_mode else "light"]
+        ta.tag_configure("code_block", font=self.code_font, background=theme["code_bg"])
+        ta.tag_configure("code_kw", foreground=theme["code_kw"])
+        ta.tag_configure("code_str", foreground=theme["code_str"])
+        ta.tag_configure("code_tag", foreground=theme["code_tag"])
+        ta.tag_configure("code_attr", foreground=theme["code_attr"])
+        ta.tag_configure("code_comm", foreground=theme["code_comm"])
+        ta.tag_configure("code_num", foreground=theme["code_num"])
+        ta.tag_configure("code_op", foreground=theme["code_op"])
+        ta.tag_configure("code_func", foreground=theme["code_func"])
+        
+        # Prioridades
+        for tag in ["code_block", "code_op", "code_num", "code_kw", "code_func", "code_attr", "code_tag", "code_str", "code_comm"]:
+            ta.tag_raise(tag)
+            
+        ta.bind("<KeyRelease>", self.on_key_release)
+        self.text_areas[tab_id] = ta
+        
+        return tab_id
+
+    def add_new_tab_dialog(self):
+        """Muestra un selector de color y añade una nueva pestaña."""
+        from tkinter import colorchooser
+        color = colorchooser.askcolor(title="Elige color de la nota", initialcolor="#ffffff")[1]
+        if color:
+            new_id = self.add_tab(color)
+            self.switch_tab(new_id)
+
+    def delete_tab(self, tab_id):
+        """Elimina una pestaña y sus datos."""
+        if len(self.tab_ids) <= 1:
+            return # No permitir borrar la última nota
+            
+        if tab_id == self.current_tab_id:
+            # Si borramos la actual, cambiar a otra primero
+            idx = self.tab_ids.index(tab_id)
+            next_idx = (idx + 1) if idx < len(self.tab_ids) - 1 else (idx - 1)
+            self.switch_tab(self.tab_ids[next_idx])
+            
+        # Eliminar widgets y datos
+        self.tab_buttons[tab_id].destroy()
+        self.text_areas[tab_id].destroy()
+        
+        del self.tab_buttons[tab_id]
+        del self.text_areas[tab_id]
+        del self.tabs_info[tab_id]
+        self.tab_ids.remove(tab_id)
         
     def toggle_shortcuts(self):
         """Activa o desactiva la funcionalidad de atajos con Ctrl y botones del ratón."""
@@ -321,10 +426,8 @@ class NoteshApp:
             if ctrl_state and getattr(self, "_ctrl_double_tapped", False):
                 # Estamos manteniendo presionado después de un doble toque
                 if not self._was_ctrl_pressed:
-                    # Guardamos la posición original y aplicamos opacidad de 50%
+                    # Guardamos la posición original
                     self._pre_ctrl_geometry = self.root.geometry()
-                    self._ctrl_opacity = 0.5
-                    self.set_opacity(self._ctrl_opacity)
                     self._was_ctrl_pressed = True
                     
                     self._adjust_height_to_next_check()
@@ -337,9 +440,8 @@ class NoteshApp:
             else:
                 # Si no está presionado, o es solo un toque normal, revertir si estábamos arrastrando
                 if self._was_ctrl_pressed:
-                    # Si soltamos el Control, regresamos a la posición inicial y al 100% de opacidad
+                    # Si soltamos el Control, regresamos a la posición inicial
                     self.root.geometry(self._pre_ctrl_geometry)
-                    self.set_opacity(1.0)
                     self._was_ctrl_pressed = False
                     self._ctrl_double_tapped = False
                     
@@ -364,14 +466,14 @@ class NoteshApp:
         self.root.after(15, self._input_monitor_loop)
 
     def on_mousewheel(self, event):
-        """Si está presionado Control y los atajos activos, ajusta la opacidad en lugar de hacer scroll."""
+        """Si está presionado Control y los atajos activos, hace scroll de la nota."""
         if getattr(self, "ctrl_shortcuts_enabled", True) and getattr(self, "_was_ctrl_pressed", False):
             # El evento de rueda del ratón envía un delta, normalmente 120 o -120
-            delta = event.delta / 120.0
-            # Aumenta/disminuye opacidad (con límites de 10% a 100%)
-            self._ctrl_opacity = max(0.1, min(1.0, self._ctrl_opacity + (delta * 0.1)))
-            self.set_opacity(self._ctrl_opacity)
-            return "break" # Evitar que el Text widget haga scroll
+            # En Windows, delta positivo es scroll hacia arriba, y negativo hacia abajo.
+            # yview_scroll espera un número de unidades (positivo para abajo, negativo para arriba)
+            scroll_units = -1 * (event.delta // 120)
+            self.text_area.yview_scroll(scroll_units, "units")
+            return "break" # Evitar otros manejadores si estamos en este modo
 
     def check_next_unchecked(self):
         """Busca el primer checkbox desmarcado y lo marca (simula un clic)."""
@@ -485,6 +587,17 @@ class NoteshApp:
         for ta in self.text_areas.values():
             ta.configure(bg=self.bg_color, fg=self.fg_color, insertbackground=self.fg_color)
             ta.tag_configure("fade", foreground=self.fade_color)
+            
+            # Actualizar tags de código
+            ta.tag_configure("code_block", background=theme.get("code_bg", self.bg_color))
+            ta.tag_configure("code_kw", foreground=theme.get("code_kw", self.fg_color))
+            ta.tag_configure("code_str", foreground=theme.get("code_str", self.fg_color))
+            ta.tag_configure("code_tag", foreground=theme.get("code_tag", self.fg_color))
+            ta.tag_configure("code_attr", foreground=theme.get("code_attr", self.fg_color))
+            ta.tag_configure("code_comm", foreground=theme.get("code_comm", self.fg_color))
+            ta.tag_configure("code_num", foreground=theme.get("code_num", self.fg_color))
+            ta.tag_configure("code_op", foreground=theme.get("code_op", self.fg_color))
+            ta.tag_configure("code_func", foreground=theme.get("code_func", self.fg_color))
         
             # Actualizar checkboxes existentes (labels) en el texto
             for key, value, index in ta.dump("1.0", "end", window=True):
@@ -505,6 +618,7 @@ class NoteshApp:
         # Tkinter actualiza automáticamente todas las letras que usen estas fuentes
         self.text_font.configure(size=new_size)
         self.bold_font.configure(size=new_size)
+        self.code_font.configure(size=max(6, new_size - 1))
         self.strike_font.configure(size=new_size)
         self.strike_small_font.configure(size=max(6, new_size - 2))
 
@@ -556,9 +670,86 @@ class NoteshApp:
                 self.btn_bold.config(fg=self.fg_color, bg=self.toolbar_bg)
 
     def on_key_release(self, event):
-        """Aplica negrita automáticamente si el estado typing_bold está activado."""
+        """Aplica negrita automáticamente o actualiza resaltado de código."""
         if self.typing_bold and event.char and event.keysym not in ('BackSpace', 'Delete', 'Return', 'Tab', 'Shift_L', 'Shift_R'):
             self.text_area.tag_add("bold", "insert -1c", "insert")
+        
+        # Si se presiona una tecla que podría cambiar el código, refrescar resaltado
+        if event.char or event.keysym in ('BackSpace', 'Delete'):
+            self.refresh_highlighting()
+
+    def refresh_highlighting(self):
+        """Busca bloques de código y aplica resaltado JSX detallado."""
+        import re
+        ta = self.text_area
+        content = ta.get("1.0", "end")
+        
+        # Lista de tags de código
+        code_tags = ["code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func"]
+        
+        # Limpiar tags de código existentes antes de re-aplicar
+        for tag in code_tags:
+            ta.tag_remove(tag, "1.0", "end")
+            
+        # Encontrar bloques entre ``` y ```
+        for match in re.finditer(r"```(.*?)```", content, re.DOTALL):
+            start_idx = ta.index(f"1.0 + {match.start()} c")
+            end_idx = ta.index(f"1.0 + {match.end()} c")
+            ta.tag_add("code_block", start_idx, end_idx)
+            
+            # Resaltado interno del bloque
+            block_content = match.group(1)
+            block_start_offset = match.start() + 3 # después de ```
+            
+            # Función auxiliar para aplicar tags relativos al bloque
+            def add_tag(tag, start, end):
+                s = ta.index(f"1.0 + {block_start_offset + start} c")
+                e = ta.index(f"1.0 + {block_start_offset + end} c")
+                ta.tag_add(tag, s, e)
+
+            # 1. Operadores y Brackets
+            for m in re.finditer(r"[\{\}\(\)\[\]\+\-\*\/\=\!\>\<\|\&\:\;\,\.]", block_content):
+                add_tag("code_op", m.start(), m.end())
+
+            # 2. Números
+            for m in re.finditer(r"\b\d+\b", block_content):
+                add_tag("code_num", m.start(), m.end())
+                
+            # 3. Keywords JS/TS/JSX
+            kw_pattern = r"\b(const|let|var|function|return|import|export|if|else|for|while|switch|case|break|continue|new|try|catch|finally|async|await|default|class|extends|super|this|type|interface|from|as|null|undefined|true|false|void|typeof|instanceof|yield|in|of|enum|static|get|set|readonly|public|private|protected|any|unknown|never|boolean|number|string|symbol|bigint)\b"
+            for m in re.finditer(kw_pattern, block_content):
+                add_tag("code_kw", m.start(), m.end())
+
+            # 4. Funciones y Hooks
+            for m in re.finditer(r"\b[a-zA-Z0-9_]+(?=\s*\()", block_content):
+                add_tag("code_func", m.start(), m.end())
+                
+            # 5. JSX Tags
+            for m in re.finditer(r"<[a-zA-Z0-9_\.]+|/>|</[a-zA-Z0-9_\.]+>", block_content):
+                add_tag("code_tag", m.start(), m.end())
+                
+            # 6. JSX Props
+            for m in re.finditer(r"\b[a-zA-Z0-9_-]+(?==)", block_content):
+                add_tag("code_attr", m.start(), m.end())
+
+            # 7. Strings
+            for m in re.finditer(r"(['\"`]).*?\1", block_content, re.DOTALL):
+                add_tag("code_str", m.start(), m.end())
+
+            # 8. Comentarios (Prioridad máxima)
+            # Single line
+            for m in re.finditer(r"//.*", block_content):
+                add_tag("code_comm", m.start(), m.end())
+            # Multi line
+            for m in re.finditer(r"/\*.*?\*/", block_content, re.DOTALL):
+                add_tag("code_comm", m.start(), m.end())
+
+    def insert_code_block(self):
+        """Inserta un bloque de código JSX vacío."""
+        self.text_area.insert("insert", "\n```\n\n```\n")
+        self.text_area.mark_set("insert", "insert -5c")
+        self.text_area.focus_set()
+        self.refresh_highlighting()
 
     def _create_checkbox_widget(self, is_checked=False, target_text_area=None):
         """Crea y configura un widget de checkbox (tk.Label)."""
@@ -640,8 +831,10 @@ class NoteshApp:
     def save_notes(self):
         """Guarda el contenido de texto, los tags y los checkboxes en un archivo JSON."""
         try:
-            tabs_content = {}
-            for color, ta in self.text_areas.items():
+            tabs_data = []
+            for tid in self.tab_ids:
+                ta = self.text_areas[tid]
+                color = self.tabs_info[tid]
                 dump_data = ta.dump("1.0", "end - 1c")
                 serialized = []
                 
@@ -649,10 +842,10 @@ class NoteshApp:
                     if key == "text":
                         serialized.append({"type": "text", "val": value, "idx": index})
                     elif key == "tagon":
-                        if value in ("bold", "strike", "strike_small", "fade"):
+                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func"):
                             serialized.append({"type": "tagon", "val": value, "idx": index})
                     elif key == "tagoff":
-                        if value in ("bold", "strike", "strike_small", "fade"):
+                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func"):
                             serialized.append({"type": "tagoff", "val": value, "idx": index})
                     elif key == "window":
                         try:
@@ -662,11 +855,11 @@ class NoteshApp:
                                 serialized.append({"type": "checkbox", "val": is_checked, "idx": index})
                         except Exception:
                             pass
-                tabs_content[color] = serialized
+                tabs_data.append({"color": color, "content": serialized, "id": tid})
             
             state = {
-                "tabs_content": tabs_content,
-                "current_tab": self.current_tab,
+                "tabs_data": tabs_data,
+                "current_tab_id": self.current_tab_id,
                 "size": self.size_var.get(),
                 "theme": "dark" if self.is_dark_mode else "light",
                 "geometry": self.root.geometry()
@@ -698,21 +891,23 @@ class NoteshApp:
             if "geometry" in state:
                 self.root.geometry(state["geometry"])
                 
-            tabs_data = state.get("tabs_content", {})
-            if not tabs_data and "content" in state:
-                # Migración de datos antiguos
-                tabs_data[self.tab_colors[0]] = state["content"]
+            tabs_data = state.get("tabs_data", [])
+            if not tabs_data and "tabs_content" in state:
+                # Migración de formato antiguo (diccionario por colores)
+                for color, content in state["tabs_content"].items():
+                    tabs_data.append({"color": color, "content": content})
                 
-            for color, content in tabs_data.items():
-                if color not in self.text_areas:
-                    continue
-                ta = self.text_areas[color]
+            for item in tabs_data:
+                color = item.get("color", "#ffffff")
+                content = item.get("content", [])
+                tid = self.add_tab(color)
+                ta = self.text_areas[tid]
                 
                 # Primera pasada: Insertar texto y checkboxes secuencialmente
-                for item in content:
-                    itype = item["type"]
-                    ival = item["val"]
-                    idx = item["idx"]
+                for c_item in content:
+                    itype = c_item["type"]
+                    ival = c_item["val"]
+                    idx = c_item["idx"]
                     
                     if itype == "text":
                         ta.insert(idx, ival)
@@ -722,10 +917,10 @@ class NoteshApp:
                         
                 # Segunda pasada: Aplicar tags de estilo
                 tags_start = {}
-                for item in content:
-                    itype = item["type"]
-                    ival = item["val"]
-                    idx = item["idx"]
+                for c_item in content:
+                    itype = c_item["type"]
+                    ival = c_item["val"]
+                    idx = c_item["idx"]
                     
                     if itype == "tagon":
                         if ival not in tags_start:
@@ -736,8 +931,13 @@ class NoteshApp:
                             start_idx = tags_start[ival].pop(0)
                             ta.tag_add(ival, start_idx, idx)
                             
-            if "current_tab" in state and state["current_tab"] in self.tab_colors:
-                self.switch_tab(state["current_tab"])
+            if "current_tab_id" in state and state["current_tab_id"] in self.tab_ids:
+                self.switch_tab(state["current_tab_id"])
+            elif self.tab_ids:
+                self.switch_tab(self.tab_ids[0])
+            
+            # Refrescar resaltado tras cargar
+            self.refresh_highlighting()
                         
         except Exception as e:
             print(f"Error al cargar: {e}")
