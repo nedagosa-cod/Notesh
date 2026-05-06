@@ -483,7 +483,7 @@ class NoteshApp:
         
         for tid in self.tab_ids:
             ta = self.text_areas[tid]
-            color = self.tabs_info[tid]
+            color = self.tabs_info[tid].get("color", self.fg_color)
             content = ta.get("1.0", "end - 1c")
             lines = content.splitlines()
             
