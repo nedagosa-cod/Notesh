@@ -9,6 +9,8 @@ import os
 import time
 from datetime import datetime
 from groq import Groq
+from pygments.lexers import TsxLexer
+from pygments.token import Token
 from pystray import Icon, Menu, MenuItem
 from PIL import Image, ImageDraw
 
@@ -48,7 +50,9 @@ class NoteshApp:
                 "code_comm": "#6a9955",
                 "code_num": "#b5cea8",
                 "code_op": "#d4d4d4",
-                "code_func": "#dcdcaa"
+                "code_func": "#dcdcaa",
+                "code_type": "#4ec9b0",
+                "code_var": "#9cdcfe"
             },
             "light": {
                 "bg_color": "#ffffff",
@@ -65,7 +69,9 @@ class NoteshApp:
                 "code_comm": "#008000",
                 "code_num": "#098658",
                 "code_op": "#000000",
-                "code_func": "#795e26"
+                "code_func": "#795e26",
+                "code_type": "#267f99",
+                "code_var": "#001080"
             }
         }
         self.bg_color = self.themes["dark"]["bg_color"]
@@ -405,15 +411,17 @@ class NoteshApp:
         ta.tag_configure("code_num", foreground=theme["code_num"])
         ta.tag_configure("code_op", foreground=theme["code_op"])
         ta.tag_configure("code_func", foreground=theme["code_func"])
+        ta.tag_configure("code_type", foreground=theme["code_type"])
+        ta.tag_configure("code_var", foreground=theme["code_var"])
         
         # Prioridades
-        for tag in ["code_block", "code_op", "code_num", "code_kw", "code_func", "code_attr", "code_tag", "code_str", "code_comm", "ai_user", "ai_bot"]:
+        for tag in ["code_block", "code_op", "code_num", "code_kw", "code_var", "code_func", "code_type", "code_attr", "code_tag", "code_str", "code_comm", "ai_user", "ai_bot"]:
             ta.tag_raise(tag)
             
         ta.bind("<KeyRelease>", self.on_key_release)
         
         if tab_type == "chat":
-            ta.insert("end", "🤖 Chat con IA Gemini Activo\n", "ai_system")
+            ta.insert("end", "⚡ Chat con IA Groq (Llama 3.3) Activo\n", "ai_system")
             ta.insert("end", "Escribe tu mensaje y presiona Enter para enviar.\n\n", "fade")
             ta.bind("<Return>", lambda e, tid=tab_id: self.send_ai_message(tid))
             
@@ -824,6 +832,8 @@ class NoteshApp:
             ta.tag_configure("code_num", foreground=theme.get("code_num", self.fg_color))
             ta.tag_configure("code_op", foreground=theme.get("code_op", self.fg_color))
             ta.tag_configure("code_func", foreground=theme.get("code_func", self.fg_color))
+            ta.tag_configure("code_type", foreground=theme.get("code_type", self.fg_color))
+            ta.tag_configure("code_var", foreground=theme.get("code_var", self.fg_color))
             ta.tag_configure("ai_user", foreground="#9cdcfe", font=self.bold_font)
             ta.tag_configure("ai_bot", foreground="#ce9178", font=self.bold_font)
             ta.tag_configure("ai_system", foreground=self.fade_color, font=self.bold_font)
@@ -908,71 +918,70 @@ class NoteshApp:
             self.refresh_highlighting()
 
     def refresh_highlighting(self):
-        """Busca bloques de código y aplica resaltado JSX detallado."""
+        """Busca bloques de código y aplica resaltado avanzado usando Pygments."""
         import re
-        ta = self.text_area
-        content = ta.get("1.0", "end")
-        
-        # Lista de tags de código
-        code_tags = ["code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func"]
-        
-        # Limpiar tags de código existentes antes de re-aplicar
-        for tag in code_tags:
-            ta.tag_remove(tag, "1.0", "end")
+        for tid, ta in self.text_areas.items():
+            content = ta.get("1.0", "end")
             
-        # Encontrar bloques entre ``` y ```
-        for match in re.finditer(r"```(.*?)```", content, re.DOTALL):
-            start_idx = ta.index(f"1.0 + {match.start()} c")
-            end_idx = ta.index(f"1.0 + {match.end()} c")
-            ta.tag_add("code_block", start_idx, end_idx)
-            
-            # Resaltado interno del bloque
-            block_content = match.group(1)
-            block_start_offset = match.start() + 3 # después de ```
-            
-            # Función auxiliar para aplicar tags relativos al bloque
-            def add_tag(tag, start, end):
-                s = ta.index(f"1.0 + {block_start_offset + start} c")
-                e = ta.index(f"1.0 + {block_start_offset + end} c")
-                ta.tag_add(tag, s, e)
-
-            # 1. Operadores y Brackets
-            for m in re.finditer(r"[\{\}\(\)\[\]\+\-\*\/\=\!\>\<\|\&\:\;\,\.]", block_content):
-                add_tag("code_op", m.start(), m.end())
-
-            # 2. Números
-            for m in re.finditer(r"\b\d+\b", block_content):
-                add_tag("code_num", m.start(), m.end())
+            # Limpiar tags previos
+            for tag in ["code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func", "code_type", "code_var"]:
+                ta.tag_remove(tag, "1.0", "end")
                 
-            # 3. Keywords JS/TS/JSX
-            kw_pattern = r"\b(const|let|var|function|return|import|export|if|else|for|while|switch|case|break|continue|new|try|catch|finally|async|await|default|class|extends|super|this|type|interface|from|as|null|undefined|true|false|void|typeof|instanceof|yield|in|of|enum|static|get|set|readonly|public|private|protected|any|unknown|never|boolean|number|string|symbol|bigint)\b"
-            for m in re.finditer(kw_pattern, block_content):
-                add_tag("code_kw", m.start(), m.end())
-
-            # 4. Funciones y Hooks
-            for m in re.finditer(r"\b[a-zA-Z0-9_]+(?=\s*\()", block_content):
-                add_tag("code_func", m.start(), m.end())
+            # Encontrar bloques entre ``` y ```
+            for match in re.finditer(r"```(.*?)```", content, re.DOTALL):
+                block_start_idx = ta.index(f"1.0 + {match.start()} c")
+                block_end_idx = ta.index(f"1.0 + {match.end()} c")
+                ta.tag_add("code_block", block_start_idx, block_end_idx)
                 
-            # 5. JSX Tags
-            for m in re.finditer(r"<[a-zA-Z0-9_\.]+|/>|</[a-zA-Z0-9_\.]+>", block_content):
-                add_tag("code_tag", m.start(), m.end())
+                block_content = match.group(1)
+                if not block_content.strip():
+                    continue
+                    
+                # Offset para Pygments (después de ```)
+                offset = match.start() + 3
                 
-            # 6. JSX Props
-            for m in re.finditer(r"\b[a-zA-Z0-9_-]+(?==)", block_content):
-                add_tag("code_attr", m.start(), m.end())
+                lexer = TsxLexer()
+                tokens = list(lexer.get_tokens(block_content))
+                
+                current_offset = offset
+                for token_type, value in tokens:
+                    token_len = len(value)
+                    t_start = ta.index(f"1.0 + {current_offset} c")
+                    t_end = ta.index(f"1.0 + {current_offset + token_len} c")
+                    
+                    tag = self.get_tag_for_token(token_type)
+                    if tag:
+                        ta.tag_add(tag, t_start, t_end)
+                    
+                    current_offset += token_len
 
-            # 7. Strings
-            for m in re.finditer(r"(['\"`]).*?\1", block_content, re.DOTALL):
-                add_tag("code_str", m.start(), m.end())
+            # Prioridades
+            for tag in ["code_op", "code_num", "code_kw", "code_var", "code_func", "code_type", "code_attr", "code_tag", "code_str", "code_comm"]:
+                ta.tag_raise(tag)
 
-            # 8. Comentarios (Prioridad máxima)
-            # Single line
-            for m in re.finditer(r"//.*", block_content):
-                add_tag("code_comm", m.start(), m.end())
-            # Multi line
-            for m in re.finditer(r"/\*.*?\*/", block_content, re.DOTALL):
-                add_tag("code_comm", m.start(), m.end())
-
+    def get_tag_for_token(self, token_type):
+        """Mapea tipos de tokens de Pygments a nuestros tags de Tkinter."""
+        if token_type in Token.Keyword or token_type in Token.Keyword.Declaration:
+            return "code_kw"
+        if token_type in Token.Literal.String:
+            return "code_str"
+        if token_type in Token.Name.Tag:
+            return "code_tag"
+        if token_type in Token.Name.Attribute:
+            return "code_attr"
+        if token_type in Token.Comment:
+            return "code_comm"
+        if token_type in Token.Number:
+            return "code_num"
+        if token_type in Token.Operator:
+            return "code_op"
+        if token_type in Token.Name.Function or token_type in Token.Name.Builtin:
+            return "code_func"
+        if token_type in Token.Name.Type or token_type in Token.Name.Class or token_type in Token.Keyword.Type:
+            return "code_type"
+        if token_type in Token.Name.Variable or token_type in Token.Name.Other:
+            return "code_var"
+        return None
     def insert_code_block(self):
         """Inserta un bloque de código JSX vacío."""
         self.text_area.insert("insert", "\n```\n\n```\n")
