@@ -208,8 +208,15 @@ class NoteshApp:
             bd=0, activebackground=self.active_bg, activeforeground=self.fg_color, cursor="hand2", command=self.insert_code_block
         )
         self.btn_code.pack(side="left", padx=5)
+
+        # Botón de Color de Texto
+        self.btn_color = tk.Button(
+            self.toolbar, text="🎨", bg=self.toolbar_bg, fg=self.fg_color, font=("Segoe UI", 12),
+            bd=0, activebackground=self.active_bg, activeforeground=self.fg_color, cursor="hand2", command=self.change_text_color
+        )
+        self.btn_color.pack(side="left", padx=5)
         
-        self.toolbar_buttons = [self.btn_check, self.btn_bold, self.size_menu_btn, self.btn_cursor, self.btn_theme, self.btn_shortcuts, self.btn_code]
+        self.toolbar_buttons = [self.btn_check, self.btn_bold, self.size_menu_btn, self.btn_cursor, self.btn_theme, self.btn_shortcuts, self.btn_code, self.btn_color]
             
         # --- Área de texto principal y Pestañas ---
         # Pestañas de Colores
@@ -230,6 +237,42 @@ class NoteshApp:
         self.text_areas = {} # Widgets de texto: {id: Text}
         self.current_tab_id = None
         
+        # --- Buscador Global ---
+        self.search_frame = tk.Frame(self.inner_frame, bg=self.bg_color)
+        self.search_frame.pack(fill="x", padx=15, pady=(5, 5))
+        
+        self.search_var = tk.StringVar()
+        
+        self.search_entry = tk.Entry(
+            self.search_frame, textvariable=self.search_var, bg=self.themes["dark" if self.is_dark_mode else "light"]["code_bg"],
+            fg=self.fg_color, insertbackground=self.fg_color, bd=0, font=("Segoe UI", 10),
+            highlightthickness=1, highlightbackground=self.border_color, highlightcolor=self.themes["dark"]["code_kw"]
+        )
+        self.search_entry.pack(fill="x", ipady=3)
+        self.search_entry.insert(0, "Buscar en todas las notas...")
+        self.search_entry.bind("<FocusIn>", lambda e: self.search_entry.delete(0, "end") if self.search_var.get() == "Buscar en todas las notas..." else None)
+        
+        # Panel de Resultados
+        self.results_scroll_frame = tk.Frame(self.inner_frame, bg=self.bg_color)
+        # Se empaquetará solo cuando haya resultados
+        
+        self.results_canvas = tk.Canvas(self.results_scroll_frame, bg=self.bg_color, bd=0, highlightthickness=0, height=150)
+        self.results_scrollbar = tk.Scrollbar(self.results_scroll_frame, orient="vertical", command=self.results_canvas.yview)
+        self.results_container = tk.Frame(self.results_canvas, bg=self.bg_color)
+        
+        self.results_canvas.create_window((0, 0), window=self.results_container, anchor="nw")
+        self.results_canvas.configure(yscrollcommand=self.results_scrollbar.set)
+        
+        self.results_canvas.pack(side="left", fill="both", expand=True)
+        self.results_scrollbar.pack(side="right", fill="y")
+        
+        def on_frame_configure(e):
+            self.results_canvas.configure(scrollregion=self.results_canvas.bbox("all"))
+        self.results_container.bind("<Configure>", on_frame_configure)
+        
+        # Activar búsqueda tras definir todo el UI
+        self.search_var.trace_add("write", lambda *args: self.perform_search())
+
         # Colores por defecto para nuevas notas si no hay guardadas
         self.default_colors = ["#ff5555", "#55ff55", "#5555ff", "#ffff55", "#ff55ff", "#55ffff"]
 
@@ -382,6 +425,117 @@ class NoteshApp:
         del self.text_areas[tab_id]
         del self.tabs_info[tab_id]
         self.tab_ids.remove(tab_id)
+
+    def perform_search(self):
+        """Busca el texto en todas las pestañas y muestra los resultados."""
+        query = self.search_var.get().lower()
+        
+        # Limpiar resultados anteriores
+        for child in self.results_container.winfo_children():
+            child.destroy()
+            
+        if not query or query == "buscar en todas las notas...":
+            self.results_scroll_frame.pack_forget()
+            return
+
+        results_found = False
+        
+        for tid in self.tab_ids:
+            ta = self.text_areas[tid]
+            color = self.tabs_info[tid]
+            content = ta.get("1.0", "end - 1c")
+            lines = content.splitlines()
+            
+            # Mapear ventanas (checkboxes)
+            checkboxes = {}
+            for key, value, index in ta.dump("1.0", "end", window=True):
+                line_idx = int(index.split('.')[0]) - 1
+                try:
+                    widget = ta.nametowidget(value)
+                    if hasattr(widget, "is_checked"):
+                        checkboxes[line_idx] = widget.is_checked
+                except:
+                    pass
+
+            for i, line in enumerate(lines):
+                if query in line.lower():
+                    results_found = True
+                    
+                    # Formatear el texto del resultado
+                    prefix = ""
+                    if i in checkboxes:
+                        prefix = "[x] " if checkboxes[i] else "[ ] "
+                    
+                    res_text = f"{prefix}{line.strip()}"
+                    
+                    # Crear fila de resultado
+                    res_row = tk.Frame(self.results_container, bg=self.bg_color, cursor="hand2")
+                    res_row.pack(fill="x", padx=5, pady=1)
+                    
+                    # Indicador de color de la nota
+                    color_ind = tk.Frame(res_row, bg=color, width=4, height=20)
+                    color_ind.pack(side="left", padx=(0, 5))
+                    
+                    # Texto del resultado
+                    lbl = tk.Label(
+                        res_row, text=res_text, bg=self.bg_color, fg=self.fg_color,
+                        font=("Segoe UI", 9), anchor="w", justify="left"
+                    )
+                    lbl.pack(side="left", fill="x", expand=True)
+                    
+                    # Eventos para navegar
+                    def make_goto(target_tid, target_line):
+                        return lambda e: self.go_to_search_result(target_tid, target_line)
+                    
+                    res_row.bind("<Button-1>", make_goto(tid, i + 1))
+                    lbl.bind("<Button-1>", make_goto(tid, i + 1))
+                    
+                    # Efecto hover
+                    res_row.bind("<Enter>", lambda e, r=res_row: r.config(bg=self.active_bg))
+                    res_row.bind("<Leave>", lambda e, r=res_row: r.config(bg=self.bg_color))
+
+        if results_found:
+            self.results_scroll_frame.pack(fill="x", padx=15, pady=(0, 10), after=self.search_frame)
+            # Ajustar ancho del contenedor al canvas
+            self.results_container.update_idletasks()
+            self.results_canvas.itemconfig(self.results_canvas.find_withtag("all")[0], width=self.results_canvas.winfo_width())
+        else:
+            self.results_scroll_frame.pack_forget()
+
+    def go_to_search_result(self, tid, line):
+        """Navega a la pestaña y línea específica."""
+        self.switch_tab(tid)
+        self.text_area.see(f"{line}.0")
+        self.text_area.mark_set("insert", f"{line}.0 lineend")
+        self.text_area.focus_set()
+        
+        # Resaltar temporalmente la línea
+        self.text_area.tag_add("search_highlight", f"{line}.0", f"{line}.0 lineend")
+        self.text_area.tag_configure("search_highlight", background=self.active_bg)
+        self.root.after(1000, lambda: self.text_area.tag_remove("search_highlight", "1.0", "end"))
+
+    def change_text_color(self):
+        """Aplica un color personalizado al texto seleccionado."""
+        from tkinter import colorchooser
+        try:
+            sel_start = self.text_area.index("sel.first")
+            sel_end = self.text_area.index("sel.last")
+        except tk.TclError:
+            return # No hay selección
+            
+        color = colorchooser.askcolor(title="Elige color del texto")[1]
+        if color:
+            tag_name = f"fg_{color}"
+            # Configurar el tag en todas las áreas de texto por si acaso
+            for ta in self.text_areas.values():
+                ta.tag_configure(tag_name, foreground=color)
+            
+            # Quitar otros tags de color previos en ese rango (opcional, pero limpio)
+            for t in self.text_area.tag_names():
+                if t.startswith("fg_"):
+                    self.text_area.tag_remove(t, sel_start, sel_end)
+                    
+            self.text_area.tag_add(tag_name, sel_start, sel_end)
         
     def toggle_shortcuts(self):
         """Activa o desactiva la funcionalidad de atajos con Ctrl y botones del ratón."""
@@ -842,10 +996,10 @@ class NoteshApp:
                     if key == "text":
                         serialized.append({"type": "text", "val": value, "idx": index})
                     elif key == "tagon":
-                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func"):
+                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func") or value.startswith("fg_"):
                             serialized.append({"type": "tagon", "val": value, "idx": index})
                     elif key == "tagoff":
-                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func"):
+                        if value in ("bold", "strike", "strike_small", "fade", "code_block", "code_kw", "code_str", "code_tag", "code_attr", "code_comm", "code_num", "code_op", "code_func") or value.startswith("fg_"):
                             serialized.append({"type": "tagoff", "val": value, "idx": index})
                     elif key == "window":
                         try:
@@ -929,6 +1083,10 @@ class NoteshApp:
                     elif itype == "tagoff":
                         if ival in tags_start and tags_start[ival]:
                             start_idx = tags_start[ival].pop(0)
+                            # Si es un tag de color dinámico, configurarlo antes de aplicar
+                            if ival.startswith("fg_"):
+                                color_val = ival.split("_")[1]
+                                ta.tag_configure(ival, foreground=color_val)
                             ta.tag_add(ival, start_idx, idx)
                             
             if "current_tab_id" in state and state["current_tab_id"] in self.tab_ids:
